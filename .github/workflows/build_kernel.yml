@@ -1,0 +1,79 @@
+name: Build POCO F3 GT MIUI KSU-Next + SuSFS
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout Kernel Source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install Dependencies & Clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache clang lld llvm curl flex git libssl-dev libelf-dev python3 zip unzip wget binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi
+
+      - name: Integrate KernelSU Next
+        run: |
+          BASE_RAW="https://githubusercontent.com"
+          KSU_SCRIPT="$BASE_RAW/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh"
+          curl -LSs "$KSU_SCRIPT" | bash -s next
+
+      - name: Apply SuSFS Non-GKI 4.14 Patches
+        run: |
+          GITLAB_BASE="https://gitlab.com"
+          SUSFS_REPO="$GITLAB_BASE/simonpunk/susfs4ksu.git"
+          git clone --depth=1 "$SUSFS_REPO" -b kernel-4.14 susfs_repo
+          cp -r susfs_repo/kernel_patches/fs/* fs/
+          cp -r susfs_repo/kernel_patches/include/* include/
+          patch -p1 < susfs_repo/kernel_patches/50_add_susfs_in_kernel-4.14.patch || true
+
+      - name: Clean Kernel Name & Enable SuSFS Config
+        run: |
+          DEFCONFIG=$(find arch/arm64/configs -name "*ares*" | head -n 1)
+          echo "Using defconfig: $DEFCONFIG"
+          sed -i 's/CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION="-perf+"/' "$DEFCONFIG"
+          echo "CONFIG_KSU=y" >> "$DEFCONFIG"
+          echo "CONFIG_KSU_SUSFS=y" >> "$DEFCONFIG"
+          echo "CONFIG_KSU_SUSFS_SUS_PATH=y" >> "$DEFCONFIG"
+          echo "CONFIG_KSU_SUSFS_SUS_MOUNT=y" >> "$DEFCONFIG"
+          echo "CONFIG_KSU_SUSFS_TRY_UMOUNT=y" >> "$DEFCONFIG"
+          echo "CONFIG_KSU_SUSFS_SPOOF_UNAME=y" >> "$DEFCONFIG"
+          echo "CONFIG_KSU_SUSFS_ENABLE_LOG=y" >> "$DEFCONFIG"
+          echo "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y" >> "$DEFCONFIG"
+          echo "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y" >> "$DEFCONFIG"
+
+      - name: Compile Kernel
+        run: |
+          export ARCH=arm64
+          export SUBARCH=arm64
+          DEFCONFIG_NAME=$(basename $(find arch/arm64/configs -name "*ares*" | head -n 1))
+          make O=out "$DEFCONFIG_NAME"
+          make -j$(nproc) O=out \
+            CC=clang \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            LLVM=1 LLVM_IAS=1
+
+      - name: Package AnyKernel3 Zip
+        run: |
+          GH_BASE="https://github.com"
+          AK3_REPO="$GH_BASE/osm0sis/AnyKernel3.git"
+          git clone --depth=1 "$AK3_REPO" AnyKernel3
+          cp out/arch/arm64/boot/Image.gz-dtb AnyKernel3/
+          cd AnyKernel3
+          sed -i 's/device.name1=.*/device.name1=ares/' anykernel.sh
+          sed -i 's/device.name2=.*/device.name2=aresin/' anykernel.sh
+          sed -i 's|BLOCK=.*|BLOCK=/dev/block/by-name/boot;|' anykernel.sh
+          zip -r9 ../POCO-F3-GT-MIUI-KSUNext-SuSFS.zip * -x .git README.md *placeholder
+
+      - name: Upload Kernel Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: POCO-F3-GT-MIUI-Custom-Kernel
+          path: POCO-F3-GT-MIUI-KSUNext-SuSFS.zip
